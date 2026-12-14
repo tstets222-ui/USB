@@ -1,0 +1,1520 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HDMI Capture Monitor | 低延遲 USB 擷取卡顯示器</title>
+  <!-- 載入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 載入 Google Fonts (Inter & JetBrains Mono 作為等寬數據字體) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <!-- 載入 Lucide Icons 專業圖示庫 -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            studio: {
+              bg: '#09090b',
+              panel: '#121215',
+              border: '#27272a',
+              accent: '#10b981', // 青綠色信號指示
+              warn: '#f59e0b',   // 琥珀色警告指示
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* 全域深黑背景與禁止意外捲動 */
+    html, body {
+      background-color: #09090b;
+      color: #f4f4f5;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 隱藏原生捲軸 */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #121215;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #27272a;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #3f3f46;
+    }
+
+    /* 自訂滑桿樣式 */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 5px;
+      border-radius: 999px;
+      background: #27272a;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 14px;
+      width: 14px;
+      border-radius: 50%;
+      background: #10b981;
+      margin-top: -4.5px;
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.2);
+    }
+
+    /* 畫面縮放模式 */
+    .fit-contain {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .fit-cover {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .fit-original {
+      width: auto;
+      height: auto;
+      max-width: none;
+      max-height: none;
+      object-fit: none;
+    }
+
+    /* 隱藏滑鼠游標（純淨模式或閒置時） */
+    .cursor-none-forced {
+      cursor: none !important;
+    }
+
+    /* 控制列過渡動畫 */
+    .ui-transition {
+      transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .ui-hidden-top {
+      opacity: 0;
+      transform: translateY(-16px);
+      pointer-events: none;
+    }
+    .ui-hidden-bottom {
+      opacity: 0;
+      transform: translateY(16px);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="relative w-screen h-screen bg-[#09090b] flex items-center justify-center">
+
+  <!-- ==================== 1. 主視訊顯示舞台（純淨無邊框） ==================== -->
+  <main id="stageContainer" class="relative w-full h-full flex items-center justify-center overflow-hidden bg-[#09090b]">
+    <!-- 核心視訊串流元素：設定 playsinline 與 muted（音訊改由 Web Audio API 低延遲路由輸出） -->
+    <video
+      id="captureVideo"
+      class="fit-contain transition-transform duration-200"
+      autoplay
+      playsinline
+      muted
+    ></video>
+
+    <!-- 畫面凍結（Pause Frame）時顯示的靜態畫布，確保絕對零抖動定格 -->
+    <canvas
+      id="freezeCanvas"
+      class="hidden fit-contain transition-transform duration-200"
+    ></canvas>
+
+    <!-- 待機 / 尚未連接裝置時的引導畫面 -->
+    <div id="idleOverlay" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center z-10 bg-[#09090b]/90 backdrop-blur-sm">
+      <div class="max-w-md w-full bg-[#121215] border border-zinc-800/90 rounded-2xl p-6 sm:p-8 shadow-2xl">
+        <div class="w-14 h-14 mx-auto mb-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+          <i data-lucide="monitor-play" class="w-7 h-7"></i>
+        </div>
+        <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white mb-2">
+          USB HDMI 擷取卡顯示器
+        </h1>
+        <p class="text-sm text-zinc-400 leading-relaxed mb-6">
+          專為 Nintendo Switch、相機與遊戲主機設計的超低延遲網頁監看器，支援純淨無邊框模式與 Teams 畫面同步分享。
+        </p>
+
+        <button
+          id="btnStartCapture"
+          class="w-full py-3.5 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-semibold text-sm sm:text-base shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-2.5 cursor-pointer"
+        >
+          <i data-lucide="plug-zap" class="w-5 h-5"></i>
+          <span>授權並啟動 HDMI 擷取卡</span>
+        </button>
+
+        <div class="mt-5 pt-4 border-t border-zinc-800/80 flex items-center justify-between text-xs text-zinc-500">
+          <span class="flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+            WebRTC 低延遲模式
+          </span>
+          <button id="btnOpenTeamsHelpIdle" class="text-zinc-300 hover:text-emerald-400 underline underline-offset-4 transition cursor-pointer">
+            Teams 分享設定教學
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 畫面凍結狀態小標籤（僅在凍結且非純淨模式時顯示） -->
+    <div id="freezeBadge" class="hidden absolute top-20 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-amber-500/20 border border-amber-500/50 backdrop-blur-md text-amber-300 text-xs font-medium flex items-center gap-2 shadow-lg">
+      <i data-lucide="pause-circle" class="w-4 h-4"></i>
+      <span>畫面已凍結（按 Space 或點擊解除）</span>
+    </div>
+  </main>
+
+  <!-- ==================== 2. 即時狀態監控 OSD 疊加層 ==================== -->
+  <aside
+    id="osdOverlay"
+    class="hidden fixed top-4 left-4 z-30 pointer-events-none select-none font-mono text-xs bg-[#121215]/85 backdrop-blur-md border border-zinc-800/90 rounded-xl p-3 shadow-xl space-y-2 min-w-[215px]"
+  >
+    <div class="flex items-center justify-between border-b border-zinc-800 pb-1.5">
+      <span class="text-zinc-400 font-semibold tracking-wider text-[11px]">SIGNAL TELEMETRY</span>
+      <span id="osdLiveDot" class="flex items-center gap-1.5 text-emerald-400 text-[11px] font-semibold">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        LIVE
+      </span>
+    </div>
+
+    <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+      <span class="text-zinc-500">輸入解析度</span>
+      <span id="osdResolution" class="text-right text-zinc-100 font-medium">-- x --</span>
+
+      <span class="text-zinc-500">即時渲染幀率</span>
+      <span id="osdFps" class="text-right text-emerald-400 font-semibold">-- FPS</span>
+
+      <span class="text-zinc-500">音訊採樣率</span>
+      <span id="osdSampleRate" class="text-right text-zinc-200">-- Hz</span>
+
+      <span class="text-zinc-500">縮放 / 比例</span>
+      <span id="osdScaleMode" class="text-right text-zinc-300">自適應黑邊</span>
+    </div>
+
+    <!-- 即時音訊電平表 (VU Meter) -->
+    <div class="pt-1">
+      <div class="flex justify-between text-[10px] text-zinc-500 mb-1">
+        <span>AUDIO VU</span>
+        <span id="osdDbText">-∞ dB</span>
+      </div>
+      <div class="w-full h-2 bg-zinc-900 rounded-full overflow-hidden border border-zinc-800 p-[1px]">
+        <div
+          id="vuMeterBar"
+          class="h-full w-0 rounded-full bg-gradient-to-r from-emerald-500 via-amber-400 to-rose-500 transition-all duration-75"
+        ></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ==================== 3. 懸浮頂部狀態列 ==================== -->
+  <header
+    id="topBar"
+    class="ui-transition fixed top-3 left-3 right-3 sm:left-5 sm:right-5 z-30 flex flex-wrap items-center justify-between gap-2 pointer-events-none"
+  >
+    <!-- 左側：品牌與即時信號狀態膠囊 -->
+    <div class="pointer-events-auto flex items-center gap-2.5 bg-[#121215]/90 backdrop-blur-md border border-zinc-800/90 rounded-2xl px-3.5 py-2 shadow-xl">
+      <span id="statusIndicator" class="w-2.5 h-2.5 rounded-full bg-zinc-600"></span>
+      <span class="font-semibold text-xs sm:text-sm tracking-tight text-zinc-100">HDMI MONITOR</span>
+      <span class="hidden md:inline-block text-zinc-600">|</span>
+      <span id="topSignalBadge" class="hidden md:inline-block font-mono text-xs text-zinc-400">
+        等待訊號輸入
+      </span>
+    </div>
+
+    <!-- 右側：快速工具（Teams 教學、OSD 開關、純淨模式切換、釘選控制列） -->
+    <div class="pointer-events-auto flex items-center gap-1.5 sm:gap-2 bg-[#121215]/90 backdrop-blur-md border border-zinc-800/90 rounded-2xl p-1.5 shadow-xl">
+      <button
+        id="btnTeamsHelp"
+        title="Microsoft Teams 分享最佳設定指南"
+        class="px-2.5 py-1.5 rounded-xl text-xs font-medium text-indigo-300 bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 transition flex items-center gap-1.5 cursor-pointer"
+      >
+        <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
+        <span class="hidden sm:inline">Teams 分享提示</span>
+      </button>
+
+      <button
+        id="btnToggleOsd"
+        title="切換即時 OSD 狀態資訊"
+        class="p-2 rounded-xl text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800 transition flex items-center gap-1.5 cursor-pointer"
+      >
+        <i data-lucide="activity" class="w-4 h-4"></i>
+        <span class="hidden lg:inline">OSD 資訊</span>
+      </button>
+
+      <button
+        id="btnPinControls"
+        title="釘選控制列（關閉自動隱藏）"
+        class="p-2 rounded-xl text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800 transition flex items-center gap-1.5 cursor-pointer"
+      >
+        <i data-lucide="pin" class="w-4 h-4"></i>
+      </button>
+
+      <button
+        id="btnPureMode"
+        title="純淨影院模式：隱藏所有控制列，適合 Teams 分享 (快捷鍵 H)"
+        class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 transition flex items-center gap-1.5 cursor-pointer"
+      >
+        <i data-lucide="eye-off" class="w-3.5 h-3.5"></i>
+        <span>純淨模式 (H)</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 純淨模式下的極簡懸浮提示（3秒後自動消失，避免影響 Teams 錄製） -->
+  <div
+    id="pureModeToast"
+    class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-zinc-900/90 border border-zinc-700/80 text-zinc-200 text-xs backdrop-blur-md shadow-2xl pointer-events-none"
+  >
+    已進入純淨影院模式，按 <kbd class="px-1.5 py-0.5 bg-zinc-800 rounded text-emerald-400 font-mono">H</kbd> 鍵或點擊畫面右上角可恢復控制列
+  </div>
+
+  <!-- 純淨模式下的隱形角落喚醒熱區（滑鼠移至右上角可顯示恢復按鈕） -->
+  <button
+    id="btnExitPureCorner"
+    title="離開純淨模式 (H)"
+    class="hidden fixed top-3 right-3 z-40 opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity duration-200 px-3 py-1.5 rounded-xl bg-zinc-900/90 border border-zinc-700 text-zinc-200 text-xs shadow-lg flex items-center gap-1.5 cursor-pointer"
+  >
+    <i data-lucide="eye" class="w-3.5 h-3.5 text-emerald-400"></i>
+    <span>顯示控制列 (H)</span>
+  </button>
+
+  <!-- ==================== 4. 懸浮底部專業操控面板 ==================== -->
+  <footer
+    id="bottomBar"
+    class="ui-transition fixed bottom-3 left-3 right-3 sm:left-5 sm:right-5 z-30 flex justify-center pointer-events-none"
+  >
+    <div class="pointer-events-auto w-full max-w-6xl bg-[#121215]/92 backdrop-blur-xl border border-zinc-800/95 rounded-2xl p-2.5 sm:p-3 shadow-2xl flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5">
+
+      <!-- 區塊 A：視訊輸入與解析度選擇 -->
+      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <!-- 視訊裝置下拉 -->
+        <div class="relative flex-1 sm:flex-initial min-w-[160px] max-w-[230px]">
+          <div class="flex items-center bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5 focus-within:border-emerald-500/60">
+            <i data-lucide="video" class="w-4 h-4 text-emerald-400 shrink-0 mr-2"></i>
+            <select
+              id="videoDeviceSelect"
+              aria-label="選擇視訊擷取裝置"
+              class="w-full bg-transparent text-xs text-zinc-100 focus:outline-none truncate cursor-pointer"
+            >
+              <option value="" class="bg-zinc-900">偵測視訊裝置中...</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 解析度與幀率預設 -->
+        <div class="relative min-w-[135px]">
+          <div class="flex items-center bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5 focus-within:border-emerald-500/60">
+            <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-zinc-400 shrink-0 mr-1.5"></i>
+            <select
+              id="resolutionSelect"
+              aria-label="選擇解析度與幀率"
+              class="w-full bg-transparent text-xs text-zinc-100 focus:outline-none cursor-pointer"
+            >
+              <option value="1920x1080@60" class="bg-zinc-900" selected>1080p @ 60fps</option>
+              <option value="1280x720@60" class="bg-zinc-900">720p @ 60fps</option>
+              <option value="3840x2160@30" class="bg-zinc-900">4K @ 30fps</option>
+              <option value="auto" class="bg-zinc-900">自動預設 (Auto)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 重新整理裝置 / 重新同步 -->
+        <button
+          id="btnRefreshDevices"
+          title="重新掃描 USB 裝置並重啟低延遲串流"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-emerald-400 transition cursor-pointer shrink-0"
+        >
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <!-- 分隔線 -->
+      <div class="hidden lg:block w-[1px] h-7 bg-zinc-800"></div>
+
+      <!-- 區塊 B：音訊擷取輸入、監聽音量與輸出路由 -->
+      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <!-- 音訊輸入下拉 -->
+        <div class="relative flex-1 sm:flex-initial min-w-[150px] max-w-[210px]">
+          <div class="flex items-center bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5 focus-within:border-emerald-500/60">
+            <i data-lucide="mic" class="w-4 h-4 text-amber-400 shrink-0 mr-2"></i>
+            <select
+              id="audioDeviceSelect"
+              aria-label="選擇音訊輸入裝置"
+              class="w-full bg-transparent text-xs text-zinc-100 focus:outline-none truncate cursor-pointer"
+            >
+              <option value="" class="bg-zinc-900">偵測音訊裝置中...</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 靜音切換與音量滑桿 -->
+        <div class="flex items-center gap-2 bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5">
+          <button
+            id="btnMuteToggle"
+            title="靜音 / 取消靜音 (快捷鍵 M)"
+            class="text-zinc-200 hover:text-emerald-400 transition cursor-pointer"
+          >
+            <i id="iconVolume" data-lucide="volume-2" class="w-4 h-4"></i>
+          </button>
+          <input
+            id="volumeSlider"
+            type="range"
+            min="0"
+            max="100"
+            value="85"
+            aria-label="監聽音量"
+            class="w-20 sm:w-24"
+          />
+          <span id="volumeLabel" class="font-mono text-[11px] text-zinc-400 w-8 text-right">85%</span>
+        </div>
+
+        <!-- 音訊進階設定按鈕（輸出裝置選擇 & 延遲重置） -->
+        <button
+          id="btnAudioRouting"
+          title="音訊輸出裝置與延遲重置"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-amber-400 transition cursor-pointer shrink-0 flex items-center gap-1 text-xs"
+        >
+          <i data-lucide="headphones" class="w-4 h-4"></i>
+          <span class="hidden xl:inline">音訊路由</span>
+        </button>
+      </div>
+
+      <!-- 分隔線 -->
+      <div class="hidden lg:block w-[1px] h-7 bg-zinc-800"></div>
+
+      <!-- 區塊 C：畫面控制（縮放模式、鏡像翻轉、凍結、截圖、PiP、全螢幕） -->
+      <div class="flex items-center justify-between sm:justify-end gap-1.5">
+        <!-- 畫面縮放模式切換 -->
+        <button
+          id="btnScaleMode"
+          title="切換畫面縮放模式：自適應黑邊 / 填滿裁切 / 1:1 原始像素"
+          class="px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-medium transition flex items-center gap-1.5 cursor-pointer"
+        >
+          <i data-lucide="scaling" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span id="labelScaleMode">黑邊完整</span>
+        </button>
+
+        <!-- 水平鏡像 -->
+        <button
+          id="btnFlipH"
+          title="水平鏡像翻轉"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
+        >
+          <i data-lucide="flip-horizontal-2" class="w-4 h-4"></i>
+        </button>
+
+        <!-- 垂直翻轉 -->
+        <button
+          id="btnFlipV"
+          title="垂直上下翻轉"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
+        >
+          <i data-lucide="flip-vertical-2" class="w-4 h-4"></i>
+        </button>
+
+        <!-- 畫面凍結 / 暫停 -->
+        <button
+          id="btnFreezeFrame"
+          title="凍結 / 恢復當前畫面 (快捷鍵 Space)"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
+        >
+          <i id="iconFreeze" data-lucide="pause" class="w-4 h-4"></i>
+        </button>
+
+        <!-- 一鍵無損截圖 -->
+        <button
+          id="btnScreenshot"
+          title="下載原始解析度 PNG 截圖（無 UI 疊加）"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-emerald-400 transition cursor-pointer"
+        >
+          <i data-lucide="camera" class="w-4 h-4"></i>
+        </button>
+
+        <!-- 子母畫面 PiP -->
+        <button
+          id="btnPip"
+          title="子母畫面 Picture-in-Picture (快捷鍵 P)"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-emerald-400 transition cursor-pointer"
+        >
+          <i data-lucide="picture-in-picture-2" class="w-4 h-4"></i>
+        </button>
+
+        <!-- 全螢幕切換 -->
+        <button
+          id="btnFullscreen"
+          title="切換全螢幕顯示 (快捷鍵 F)"
+          class="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-emerald-400 transition cursor-pointer"
+        >
+          <i id="iconFullscreen" data-lucide="maximize" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ==================== 5. 音訊輸出路由與延遲重置彈窗 ==================== -->
+  <div
+    id="audioRoutingModal"
+    class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div class="bg-[#121215] border border-zinc-800 rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-zinc-800 pb-3 mb-4">
+        <div class="flex items-center gap-2 text-amber-400 font-semibold text-sm">
+          <i data-lucide="headphones" class="w-4 h-4"></i>
+          <span>Web Audio 低延遲音訊路由設定</span>
+        </div>
+        <button id="btnCloseAudioModal" class="text-zinc-400 hover:text-white p-1 rounded-lg cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="space-y-4 text-xs">
+        <div>
+          <label class="block text-zinc-400 mb-1.5 font-medium">本機監聽輸出裝置 (Audio Output / Sink)</label>
+          <select
+            id="audioOutputSelect"
+            class="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+          >
+            <option value="">系統預設輸出裝置 (Default)</option>
+          </select>
+          <p id="sinkSupportNote" class="mt-1.5 text-[11px] text-zinc-500">
+            提示：選擇您的耳機或系統預設喇叭，確保 Teams 分享分頁時能擷取到聲音。
+          </p>
+        </div>
+
+        <div class="bg-zinc-900/80 border border-zinc-800/80 rounded-xl p-3 flex items-center justify-between">
+          <div>
+            <div class="text-zinc-200 font-medium">音畫延遲重置（重新同步）</div>
+            <div class="text-zinc-500 text-[11px] mt-0.5">若長時間使用出現微幅音訊緩衝累積，可一鍵重置音訊引擎</div>
+          </div>
+          <button
+            id="btnResetAudioSync"
+            class="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 font-medium transition shrink-0 cursor-pointer"
+          >
+            立即重置
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 6. Teams 分享設定小提示彈窗 ==================== -->
+  <div
+    id="teamsHelpModal"
+    class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div class="bg-[#121215] border border-zinc-800 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-zinc-800 pb-3.5 mb-4">
+        <div class="flex items-center gap-2 text-indigo-400 font-semibold text-base">
+          <i data-lucide="monitor-share" class="w-5 h-5"></i>
+          <span>Microsoft Teams 最佳分享設定指南</span>
+        </div>
+        <button id="btnCloseTeamsModal" class="text-zinc-400 hover:text-white p-1 rounded-lg cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="space-y-3.5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+        <div class="flex gap-3 bg-zinc-900/90 border border-zinc-800 rounded-xl p-3.5">
+          <span class="w-6 h-6 rounded-full bg-indigo-500/20 text-indigo-300 font-mono font-bold flex items-center justify-center shrink-0">1</span>
+          <div>
+            <p class="font-semibold text-white mb-0.5">切換至「純淨模式 (按 H 鍵)」</p>
+            <p class="text-zinc-400 text-xs">分享前按下鍵盤 <kbd class="px-1.5 py-0.5 bg-zinc-800 rounded text-emerald-400 font-mono">H</kbd> 隱藏所有操作按鈕與 OSD，讓對方看到完全無邊框的滿版畫面。</p>
+          </div>
+        </div>
+
+        <div class="flex gap-3 bg-zinc-900/90 border border-zinc-800 rounded-xl p-3.5">
+          <span class="w-6 h-6 rounded-full bg-indigo-500/20 text-indigo-300 font-mono font-bold flex items-center justify-center shrink-0">2</span>
+          <div>
+            <p class="font-semibold text-white mb-0.5">推薦使用「Chrome / Edge 瀏覽器分頁」分享</p>
+            <p class="text-zinc-400 text-xs">在 Teams 點擊「分享」→ 選擇「視窗」或使用網頁版 Teams 選擇此「分頁」，並務必開啟右上角的<strong class="text-emerald-400">「包含電腦音效 (Include computer sound)」</strong>。</p>
+          </div>
+        </div>
+
+        <div class="flex gap-3 bg-zinc-900/90 border border-zinc-800 rounded-xl p-3.5">
+          <span class="w-6 h-6 rounded-full bg-indigo-500/20 text-indigo-300 font-mono font-bold flex items-center justify-center shrink-0">3</span>
+          <div>
+            <p class="font-semibold text-white mb-0.5">避免自己聽到雙重回音</p>
+            <p class="text-zinc-400 text-xs">本頁面已自動關閉麥克風回音消除以保留遊戲原音質。若您在 Teams 會議中開麥克風說話，建議配戴耳機監聽，避免喇叭聲音再次被麥克風收錄。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-5 flex justify-end">
+        <button
+          id="btnConfirmTeamsModal"
+          class="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs sm:text-sm transition cursor-pointer"
+        >
+          我知道了，開始使用
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 7. 系統通知 Toast（取代 alert） ==================== -->
+  <div
+    id="systemToast"
+    class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-zinc-900/95 border border-zinc-700 text-zinc-100 text-xs font-medium shadow-2xl flex items-center gap-2 backdrop-blur-md"
+  >
+    <span id="toastDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+    <span id="toastMessage">通知訊息</span>
+  </div>
+
+  <!-- ==================== 8. 核心邏輯腳本 ==================== -->
+  <script>
+    /**
+     * USB HDMI 擷取卡低延遲網頁顯示器核心控制器
+     * 整合 WebRTC getUserMedia、Web Audio API Interactive Latency 路由與 OSD 效能遙測
+     */
+    (function () {
+      // 初始化 Lucide 圖示
+      lucide.createIcons();
+
+      // DOM 元素參照
+      const stageContainer = document.getElementById('stageContainer');
+      const captureVideo = document.getElementById('captureVideo');
+      const freezeCanvas = document.getElementById('freezeCanvas');
+      const idleOverlay = document.getElementById('idleOverlay');
+      const freezeBadge = document.getElementById('freezeBadge');
+
+      const topBar = document.getElementById('topBar');
+      const bottomBar = document.getElementById('bottomBar');
+      const osdOverlay = document.getElementById('osdOverlay');
+      const pureModeToast = document.getElementById('pureModeToast');
+      const btnExitPureCorner = document.getElementById('btnExitPureCorner');
+
+      const statusIndicator = document.getElementById('statusIndicator');
+      const topSignalBadge = document.getElementById('topSignalBadge');
+
+      const videoDeviceSelect = document.getElementById('videoDeviceSelect');
+      const resolutionSelect = document.getElementById('resolutionSelect');
+      const audioDeviceSelect = document.getElementById('audioDeviceSelect');
+      const audioOutputSelect = document.getElementById('audioOutputSelect');
+      const volumeSlider = document.getElementById('volumeSlider');
+      const volumeLabel = document.getElementById('volumeLabel');
+
+      // OSD 數據元素
+      const osdResolution = document.getElementById('osdResolution');
+      const osdFps = document.getElementById('osdFps');
+      const osdSampleRate = document.getElementById('osdSampleRate');
+      const osdScaleMode = document.getElementById('osdScaleMode');
+      const vuMeterBar = document.getElementById('vuMeterBar');
+      const osdDbText = document.getElementById('osdDbText');
+
+      // 應用程式狀態管理
+      const state = {
+        videoStream: null,
+        audioStream: null,
+        audioCtx: null,
+        audioSource: null,
+        gainNode: null,
+        analyserNode: null,
+        audioDestElement: null, // 用於支援 setSinkId 切換輸出喇叭
+        isStreaming: false,
+        isPureMode: false,
+        isPinned: false,
+        isOsdVisible: false,
+        isFrozen: false,
+        isMuted: false,
+        volume: 0.85,
+        scaleModeIndex: 0, // 0: contain, 1: cover, 2: original
+        flipH: false,
+        flipV: false,
+        idleTimer: null,
+        vuAnimId: null,
+        fpsFrameCount: 0,
+        lastFpsTime: performance.now(),
+        currentFps: 0
+      };
+
+      const SCALE_MODES = [
+        { key: 'contain', className: 'fit-contain', label: '黑邊完整', osd: '自適應黑邊 (16:9)' },
+        { key: 'cover', className: 'fit-cover', label: '填滿裁切', osd: '填滿裁切 (Cover)' },
+        { key: 'original', className: 'fit-original', label: '1:1 原始', osd: '原始像素 (1:1)' }
+      ];
+
+      // 常見 HDMI 擷取卡關鍵字（用於自動優先鎖定）
+      const CAPTURE_KEYWORDS = [
+        'usb video', 'capture', 'hdmi', 'cam link', 'elgato',
+        'avermedia', 'gc553', 'gc551', 'live gamer', 'ugreen',
+        'shadowcast', 'genki', 'mirabox', 'ezcap', 'magewell', 'ms2109', 'ms2130'
+      ];
+
+      /**
+       * 顯示非侵入式提示訊息（取代 alert）
+       */
+      let toastTimeout = null;
+      function showToast(msg, type = 'info') {
+        const toast = document.getElementById('systemToast');
+        const dot = document.getElementById('toastDot');
+        const text = document.getElementById('toastMessage');
+
+        text.textContent = msg;
+        dot.className = 'w-2 h-2 rounded-full ' + (
+          type === 'error' ? 'bg-rose-500' :
+          type === 'warn' ? 'bg-amber-400' : 'bg-emerald-400'
+        );
+
+        toast.classList.remove('hidden');
+        clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => {
+          toast.classList.add('hidden');
+        }, 3200);
+      }
+
+      /**
+       * 檢查裝置標籤是否符合擷取卡關鍵字
+       */
+      function isCaptureCardLabel(label) {
+        if (!label) return false;
+        const lower = label.toLowerCase();
+        return CAPTURE_KEYWORDS.some(kw => lower.includes(kw));
+      }
+
+      /**
+       * 枚舉所有媒體輸入與輸出裝置，並智慧優先選定 USB 擷取卡
+       */
+      async function enumerateMediaDevices(preserveSelection = true) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = devices.filter(d => d.kind === 'videoinput');
+          const audioInputs = devices.filter(d => d.kind === 'audioinput');
+          const audioOutputs = devices.filter(d => d.kind === 'audiooutput');
+
+          const prevVideoId = preserveSelection ? videoDeviceSelect.value : '';
+          const prevAudioId = preserveSelection ? audioDeviceSelect.value : '';
+          const prevOutputId = preserveSelection ? audioOutputSelect.value : '';
+
+          // 填入視訊裝置
+          videoDeviceSelect.innerHTML = '';
+          if (videoInputs.length === 0) {
+            videoDeviceSelect.innerHTML = '<option value="">未偵測到視訊擷取裝置</option>';
+          } else {
+            let bestVideoId = '';
+            videoInputs.forEach((dev, idx) => {
+              const opt = document.createElement('option');
+              opt.value = dev.deviceId;
+              opt.className = 'bg-zinc-900';
+              const name = dev.label || `視訊擷取裝置 #${idx + 1}`;
+              opt.textContent = name;
+              videoDeviceSelect.appendChild(opt);
+
+              if (!bestVideoId && isCaptureCardLabel(dev.label)) {
+                bestVideoId = dev.deviceId;
+              }
+            });
+
+            if (prevVideoId && videoInputs.some(d => d.deviceId === prevVideoId)) {
+              videoDeviceSelect.value = prevVideoId;
+            } else if (bestVideoId) {
+              videoDeviceSelect.value = bestVideoId;
+            }
+          }
+
+          // 填入音訊輸入裝置
+          audioDeviceSelect.innerHTML = '<option value="none" class="bg-zinc-900">關閉音訊監聽</option>';
+          let bestAudioId = '';
+          audioInputs.forEach((dev, idx) => {
+            const opt = document.createElement('option');
+            opt.value = dev.deviceId;
+            opt.className = 'bg-zinc-900';
+            const name = dev.label || `音訊輸入裝置 #${idx + 1}`;
+            opt.textContent = name;
+            audioDeviceSelect.appendChild(opt);
+
+            // 優先鎖定 USB Digital Audio 或含擷取卡關鍵字之音訊端
+            const lower = (dev.label || '').toLowerCase();
+            if (!bestAudioId && (isCaptureCardLabel(dev.label) || lower.includes('digital audio') || lower.includes('usb audio'))) {
+              bestAudioId = dev.deviceId;
+            }
+          });
+
+          if (prevAudioId && (prevAudioId === 'none' || audioInputs.some(d => d.deviceId === prevAudioId))) {
+            audioDeviceSelect.value = prevAudioId;
+          } else if (bestAudioId) {
+            audioDeviceSelect.value = bestAudioId;
+          } else if (audioInputs.length > 0) {
+            audioDeviceSelect.value = audioInputs[0].deviceId;
+          }
+
+          // 填入音訊輸出裝置 (setSinkId)
+          audioOutputSelect.innerHTML = '<option value="" class="bg-zinc-900">系統預設輸出裝置 (Default)</option>';
+          audioOutputs.forEach((dev, idx) => {
+            if (!dev.deviceId || dev.deviceId === 'default') return;
+            const opt = document.createElement('option');
+            opt.value = dev.deviceId;
+            opt.className = 'bg-zinc-900';
+            opt.textContent = dev.label || `音訊輸出裝置 #${idx + 1}`;
+            audioOutputSelect.appendChild(opt);
+          });
+          if (prevOutputId && audioOutputs.some(d => d.deviceId === prevOutputId)) {
+            audioOutputSelect.value = prevOutputId;
+          }
+
+        } catch (err) {
+          console.error('枚舉裝置失敗:', err);
+        }
+      }
+
+      /**
+       * 解析使用者選擇的解析度與幀率設定，建立低延遲 Video Constraints
+       */
+      function buildVideoConstraints(deviceId) {
+        const resVal = resolutionSelect.value;
+        const base = {
+          deviceId: deviceId ? { exact: deviceId } : undefined,
+          // 要求最低延遲模式
+          latency: { ideal: 0, max: 0.02 },
+          resizeMode: 'none'
+        };
+
+        if (resVal === '1920x1080@60') {
+          base.width = { ideal: 1920 };
+          base.height = { ideal: 1080 };
+          base.frameRate = { ideal: 60, min: 30 };
+        } else if (resVal === '1280x720@60') {
+          base.width = { ideal: 1280 };
+          base.height = { ideal: 720 };
+          base.frameRate = { ideal: 60, min: 30 };
+        } else if (resVal === '3840x2160@30') {
+          base.width = { ideal: 3840 };
+          base.height = { ideal: 2160 };
+          base.frameRate = { ideal: 30 };
+        }
+        return base;
+      }
+
+      /**
+       * 啟動低延遲視訊串流
+       */
+      async function startVideoStream(deviceId) {
+        // 先釋放舊串流
+        if (state.videoStream) {
+          state.videoStream.getTracks().forEach(track => track.stop());
+          state.videoStream = null;
+        }
+
+        const constraints = {
+          video: buildVideoConstraints(deviceId),
+          audio: false
+        };
+
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        state.videoStream = stream;
+        captureVideo.srcObject = stream;
+
+        // 降低緩衝延遲提示（部分 Chromium 核心支援）
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack && 'contentHint' in videoTrack) {
+          videoTrack.contentHint = 'motion';
+        }
+
+        await captureVideo.play();
+        state.isStreaming = true;
+        idleOverlay.classList.add('hidden');
+
+        // 更新狀態列與啟動 FPS 計算
+        updateSignalStatusUI();
+        startFpsMonitor();
+      }
+
+      /**
+       * 啟動 Web Audio API 低延遲音訊監聽路由
+       * 關閉迴音消除、自動增益與降噪，保留純淨遊戲原音與立體聲
+       */
+      async function startAudioRouting(audioDeviceId) {
+        // 清理舊音訊管線
+        stopAudioRouting();
+
+        if (!audioDeviceId || audioDeviceId === 'none') {
+          osdSampleRate.textContent = '已關閉';
+          return;
+        }
+
+        try {
+          const audioConstraints = {
+            deviceId: { exact: audioDeviceId },
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            channelCount: { ideal: 2 },
+            sampleRate: { ideal: 48000 },
+            latency: { ideal: 0 }
+          };
+
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: audioConstraints
+          });
+          state.audioStream = stream;
+
+          // 建立互動式超低延遲 AudioContext
+          const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+          const ctx = new AudioCtxClass({ latencyHint: 'interactive' });
+          if (ctx.state === 'suspended') {
+            await ctx.resume();
+          }
+
+          const source = ctx.createMediaStreamSource(stream);
+          const gainNode = ctx.createGain();
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.65;
+
+          gainNode.gain.value = state.isMuted ? 0 : state.volume;
+
+          // 連接節點：Source -> Analyser -> Gain -> Destination (或 MediaStreamDestination 以支援 setSinkId)
+          source.connect(analyser);
+          analyser.connect(gainNode);
+
+          // 若瀏覽器支援 setSinkId 且使用者指定了特定輸出裝置，透過隱藏 Audio 元素路由
+          const selectedSinkId = audioOutputSelect.value;
+          if (selectedSinkId && typeof HTMLMediaElement.prototype.setSinkId === 'function') {
+            const destNode = ctx.createMediaStreamDestination();
+            gainNode.connect(destNode);
+
+            const audioEl = new Audio();
+            audioEl.srcObject = destNode.stream;
+            await audioEl.setSinkId(selectedSinkId);
+            await audioEl.play();
+            state.audioDestElement = audioEl;
+          } else {
+            gainNode.connect(ctx.destination);
+          }
+
+          state.audioCtx = ctx;
+          state.audioSource = source;
+          state.gainNode = gainNode;
+          state.analyserNode = analyser;
+
+          osdSampleRate.textContent = `${ctx.sampleRate} Hz`;
+          startVuMeterLoop();
+        } catch (err) {
+          console.warn('音訊擷取啟動失敗:', err);
+          osdSampleRate.textContent = '無音訊';
+          showToast('音訊裝置無法存取，請確認擷取卡音訊未被其他程式獨佔', 'warn');
+        }
+      }
+
+      /**
+       * 停止並釋放 Web Audio 資源
+       */
+      function stopAudioRouting() {
+        if (state.vuAnimId) {
+          cancelAnimationFrame(state.vuAnimId);
+          state.vuAnimId = null;
+        }
+        if (state.audioDestElement) {
+          state.audioDestElement.pause();
+          state.audioDestElement.srcObject = null;
+          state.audioDestElement = null;
+        }
+        if (state.audioSource) {
+          try { state.audioSource.disconnect(); } catch (e) {}
+          state.audioSource = null;
+        }
+        if (state.audioCtx) {
+          try { state.audioCtx.close(); } catch (e) {}
+          state.audioCtx = null;
+        }
+        if (state.audioStream) {
+          state.audioStream.getTracks().forEach(t => t.stop());
+          state.audioStream = null;
+        }
+        vuMeterBar.style.width = '0%';
+        osdDbText.textContent = '-∞ dB';
+      }
+
+      /**
+       * 首次授權並啟動完整影音擷取流程
+       */
+      async function initializeCapture() {
+        try {
+          // 先請求一次基本權限以取得完整裝置名稱標籤
+          const tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+          tempStream.getTracks().forEach(t => t.stop());
+
+          await enumerateMediaDevices(false);
+
+          const selectedVideoId = videoDeviceSelect.value;
+          const selectedAudioId = audioDeviceSelect.value;
+
+          if (!selectedVideoId) {
+            showToast('找不到可用的 HDMI 視訊擷取卡', 'error');
+            return;
+          }
+
+          await startVideoStream(selectedVideoId);
+          await startAudioRouting(selectedAudioId);
+          showToast('已成功連接低延遲 HDMI 訊號源', 'info');
+          resetIdleTimer();
+        } catch (err) {
+          console.error('啟動擷取失敗:', err);
+          showToast('無法取得攝影機/擷取卡權限，請檢查瀏覽器網址列權限設定', 'error');
+        }
+      }
+
+      /**
+       * 更新頂部狀態與 OSD 解析度資訊
+       */
+      function updateSignalStatusUI() {
+        if (!state.isStreaming) return;
+
+        const checkDimensions = () => {
+          const w = captureVideo.videoWidth;
+          const h = captureVideo.videoHeight;
+          if (w && h) {
+            statusIndicator.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]';
+            const fpsText = state.currentFps > 0 ? ` • ${state.currentFps} FPS` : '';
+            topSignalBadge.textContent = `${w}×${h}${fpsText}`;
+            osdResolution.textContent = `${w} × ${h}`;
+          } else {
+            requestAnimationFrame(checkDimensions);
+          }
+        };
+        checkDimensions();
+      }
+
+      /**
+       * 使用 requestVideoFrameCallback 精準計算真實渲染幀率 (FPS)
+       */
+      function startFpsMonitor() {
+        state.fpsFrameCount = 0;
+        state.lastFpsTime = performance.now();
+
+        const onFrame = (now) => {
+          if (!state.isStreaming) return;
+          state.fpsFrameCount++;
+          const elapsed = now - state.lastFpsTime;
+
+          if (elapsed >= 1000) {
+            state.currentFps = Math.round((state.fpsFrameCount * 1000) / elapsed);
+            state.fpsFrameCount = 0;
+            state.lastFpsTime = now;
+
+            osdFps.textContent = `${state.currentFps} FPS`;
+            const w = captureVideo.videoWidth;
+            const h = captureVideo.videoHeight;
+            if (w && h) {
+              topSignalBadge.textContent = `${w}×${h} • ${state.currentFps} FPS`;
+              osdResolution.textContent = `${w} × ${h}`;
+            }
+          }
+
+          if ('requestVideoFrameCallback' in captureVideo) {
+            captureVideo.requestVideoFrameCallback(onFrame);
+          } else {
+            requestAnimationFrame(onFrame);
+          }
+        };
+
+        if ('requestVideoFrameCallback' in captureVideo) {
+          captureVideo.requestVideoFrameCallback(onFrame);
+        } else {
+          requestAnimationFrame(onFrame);
+        }
+      }
+
+      /**
+       * 即時音訊電平表 (VU Meter) 動畫迴圈
+       */
+      function startVuMeterLoop() {
+        if (!state.analyserNode) return;
+        const dataArray = new Uint8Array(state.analyserNode.frequencyBinCount);
+
+        const updateMeter = () => {
+          if (!state.analyserNode) return;
+          state.analyserNode.getByteTimeDomainData(dataArray);
+
+          let sumSquares = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            const norm = (dataArray[i] - 128) / 128;
+            sumSquares += norm * norm;
+          }
+          const rms = Math.sqrt(sumSquares / dataArray.length);
+          const db = rms > 0.0001 ? 20 * Math.log10(rms) : -100;
+          // 將 -60dB ~ 0dB 映射至 0% ~ 100%
+          const pct = Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+
+          vuMeterBar.style.width = `${state.isMuted ? 0 : pct}%`;
+          osdDbText.textContent = (state.isMuted || db <= -60) ? '-∞ dB' : `${db.toFixed(1)} dB`;
+
+          state.vuAnimId = requestAnimationFrame(updateMeter);
+        };
+
+        state.vuAnimId = requestAnimationFrame(updateMeter);
+      }
+
+      /**
+       * 切換畫面縮放模式（黑邊完整 / 填滿裁切 / 1:1 原始像素）
+       */
+      function cycleScaleMode() {
+        state.scaleModeIndex = (state.scaleModeIndex + 1) % SCALE_MODES.length;
+        const mode = SCALE_MODES[state.scaleModeIndex];
+
+        [captureVideo, freezeCanvas].forEach(el => {
+          el.classList.remove('fit-contain', 'fit-cover', 'fit-original');
+          el.classList.add(mode.className);
+        });
+
+        document.getElementById('labelScaleMode').textContent = mode.label;
+        osdScaleMode.textContent = mode.osd;
+        showToast(`畫面比例切換為：${mode.osd}`);
+      }
+
+      /**
+       * 套用水平鏡像與垂直翻轉變形
+       */
+      function applyTransform() {
+        const scaleX = state.flipH ? -1 : 1;
+        const scaleY = state.flipV ? -1 : 1;
+        const transformStr = `scale(${scaleX}, ${scaleY})`;
+        captureVideo.style.transform = transformStr;
+        freezeCanvas.style.transform = transformStr;
+
+        // 更新按鈕高亮狀態
+        const btnH = document.getElementById('btnFlipH');
+        const btnV = document.getElementById('btnFlipV');
+        btnH.classList.toggle('text-emerald-400', state.flipH);
+        btnH.classList.toggle('border-emerald-500/50', state.flipH);
+        btnV.classList.toggle('text-emerald-400', state.flipV);
+        btnV.classList.toggle('border-emerald-500/50', state.flipV);
+      }
+
+      /**
+       * 切換畫面凍結 / 恢復 (Pause Frame)
+       */
+      function toggleFreezeFrame() {
+        if (!state.isStreaming) return;
+        state.isFrozen = !state.isFrozen;
+
+        const iconFreeze = document.getElementById('iconFreeze');
+        const btnFreeze = document.getElementById('btnFreezeFrame');
+
+        if (state.isFrozen) {
+          // 將當前影格繪製到 freezeCanvas
+          freezeCanvas.width = captureVideo.videoWidth || 1920;
+          freezeCanvas.height = captureVideo.videoHeight || 1080;
+          const ctx = freezeCanvas.getContext('2d');
+          ctx.drawImage(captureVideo, 0, 0, freezeCanvas.width, freezeCanvas.height);
+
+          captureVideo.classList.add('hidden');
+          freezeCanvas.classList.remove('hidden');
+          if (!state.isPureMode) {
+            freezeBadge.classList.remove('hidden');
+          }
+
+          iconFreeze.setAttribute('data-lucide', 'play');
+          btnFreeze.classList.add('text-amber-400', 'border-amber-500/50');
+          showToast('畫面已凍結定格', 'warn');
+        } else {
+          freezeCanvas.classList.add('hidden');
+          captureVideo.classList.remove('hidden');
+          freezeBadge.classList.add('hidden');
+
+          iconFreeze.setAttribute('data-lucide', 'pause');
+          btnFreeze.classList.remove('text-amber-400', 'border-amber-500/50');
+          showToast('已恢復即時串流畫面');
+        }
+        lucide.createIcons();
+      }
+
+      /**
+       * 一鍵無損原始解析度 PNG 截圖下載（不帶任何 UI 疊加）
+       */
+      function captureScreenshot() {
+        if (!state.isStreaming) {
+          showToast('請先啟動 HDMI 擷取卡訊號', 'warn');
+          return;
+        }
+
+        const w = captureVideo.videoWidth || 1920;
+        const h = captureVideo.videoHeight || 1080;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+
+        // 若有設定鏡像或翻轉，截圖同步保留方向
+        ctx.save();
+        ctx.translate(state.flipH ? w : 0, state.flipV ? h : 0);
+        ctx.scale(state.flipH ? -1 : 1, state.flipV ? -1 : 1);
+        ctx.drawImage(state.isFrozen ? freezeCanvas : captureVideo, 0, 0, w, h);
+        ctx.restore();
+
+        canvas.toBlob((blob) => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+          a.href = url;
+          a.download = `HDMI-Capture-${w}x${h}-${timestamp}.png`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast(`已儲存原始解析度截圖 (${w}×${h})`);
+        }, 'image/png');
+      }
+
+      /**
+       * 切換純淨影院模式（隱藏所有 UI，專為 Teams 視窗/分頁分享打造）
+       */
+      let pureToastTimer = null;
+      function togglePureMode(forceState = null) {
+        state.isPureMode = forceState !== null ? forceState : !state.isPureMode;
+
+        if (state.isPureMode) {
+          topBar.classList.add('ui-hidden-top');
+          bottomBar.classList.add('ui-hidden-bottom');
+          osdOverlay.classList.add('hidden');
+          freezeBadge.classList.add('hidden');
+          btnExitPureCorner.classList.remove('hidden');
+          stageContainer.classList.add('cursor-none-forced');
+
+          // 顯示短暫提示後自動消失
+          pureModeToast.classList.remove('hidden');
+          clearTimeout(pureToastTimer);
+          pureToastTimer = setTimeout(() => {
+            pureModeToast.classList.add('hidden');
+          }, 3000);
+        } else {
+          topBar.classList.remove('ui-hidden-top');
+          bottomBar.classList.remove('ui-hidden-bottom');
+          btnExitPureCorner.classList.add('hidden');
+          pureModeToast.classList.add('hidden');
+          stageContainer.classList.remove('cursor-none-forced');
+
+          if (state.isOsdVisible) {
+            osdOverlay.classList.remove('hidden');
+          }
+          if (state.isFrozen) {
+            freezeBadge.classList.remove('hidden');
+          }
+          resetIdleTimer();
+        }
+      }
+
+      /**
+       * 滑鼠閒置 2.5 秒自動隱藏控制列（非純淨模式且未釘選時）
+       */
+      function resetIdleTimer() {
+        if (state.isPureMode) return;
+
+        topBar.classList.remove('ui-hidden-top');
+        bottomBar.classList.remove('ui-hidden-bottom');
+        stageContainer.classList.remove('cursor-none-forced');
+
+        clearTimeout(state.idleTimer);
+        if (!state.isPinned && state.isStreaming) {
+          state.idleTimer = setTimeout(() => {
+            if (!state.isPureMode && !state.isPinned) {
+              topBar.classList.add('ui-hidden-top');
+              bottomBar.classList.add('ui-hidden-bottom');
+              stageContainer.classList.add('cursor-none-forced');
+            }
+          }, 2500);
+        }
+      }
+
+      /**
+       * 切換釘選控制列
+       */
+      function togglePinControls() {
+        state.isPinned = !state.isPinned;
+        const btnPin = document.getElementById('btnPinControls');
+        btnPin.classList.toggle('text-emerald-400', state.isPinned);
+        btnPin.classList.toggle('bg-emerald-500/15', state.isPinned);
+
+        if (state.isPinned) {
+          clearTimeout(state.idleTimer);
+          topBar.classList.remove('ui-hidden-top');
+          bottomBar.classList.remove('ui-hidden-bottom');
+          stageContainer.classList.remove('cursor-none-forced');
+          showToast('已釘選控制列（不會自動隱藏）');
+        } else {
+          resetIdleTimer();
+          showToast('已取消釘選（滑鼠靜止 2.5 秒後自動隱藏）');
+        }
+      }
+
+      /**
+       * 切換 OSD 資訊面板
+       */
+      function toggleOsd() {
+        state.isOsdVisible = !state.isOsdVisible;
+        const btnOsd = document.getElementById('btnToggleOsd');
+        btnOsd.classList.toggle('text-emerald-400', state.isOsdVisible);
+        btnOsd.classList.toggle('bg-emerald-500/15', state.isOsdVisible);
+
+        if (state.isOsdVisible && !state.isPureMode) {
+          osdOverlay.classList.remove('hidden');
+        } else {
+          osdOverlay.classList.add('hidden');
+        }
+      }
+
+      /**
+       * 更新音量與靜音狀態
+       */
+      function updateVolume(newVolPercent, toggleMute = false) {
+        if (toggleMute) {
+          state.isMuted = !state.isMuted;
+        } else {
+          state.volume = Math.max(0, Math.min(1, newVolPercent / 100));
+          if (state.volume > 0 && state.isMuted) {
+            state.isMuted = false;
+          }
+        }
+
+        const displayPct = state.isMuted ? 0 : Math.round(state.volume * 100);
+        volumeSlider.value = displayPct;
+        volumeLabel.textContent = `${displayPct}%`;
+
+        if (state.gainNode && state.audioCtx) {
+          state.gainNode.gain.setTargetAtTime(
+            state.isMuted ? 0 : state.volume,
+            state.audioCtx.currentTime,
+            0.015
+          );
+        }
+
+        const iconVol = document.getElementById('iconVolume');
+        if (state.isMuted || displayPct === 0) {
+          iconVol.setAttribute('data-lucide', 'volume-x');
+          iconVol.classList.add('text-rose-400');
+        } else if (displayPct < 50) {
+          iconVol.setAttribute('data-lucide', 'volume-1');
+          iconVol.classList.remove('text-rose-400');
+        } else {
+          iconVol.setAttribute('data-lucide', 'volume-2');
+          iconVol.classList.remove('text-rose-400');
+        }
+        lucide.createIcons();
+      }
+
+      /**
+       * 切換子母畫面 (Picture-in-Picture)
+       */
+      async function togglePictureInPicture() {
+        try {
+          if (!state.isStreaming) {
+            showToast('請先啟動視訊串流', 'warn');
+            return;
+          }
+          if (document.pictureInPictureElement) {
+            await document.exitPictureInPicture();
+          } else if (document.pictureInPictureEnabled) {
+            await captureVideo.requestPictureInPicture();
+          } else {
+            showToast('目前瀏覽器不支援子母畫面功能', 'warn');
+          }
+        } catch (err) {
+          console.error('PiP 錯誤:', err);
+          showToast('無法開啟子母畫面', 'error');
+        }
+      }
+
+      /**
+       * 切換瀏覽器全螢幕
+       */
+      async function toggleFullscreen() {
+        try {
+          if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+          } else {
+            await document.exitFullscreen();
+          }
+        } catch (err) {
+          console.error('全螢幕切換失敗:', err);
+        }
+      }
+
+      // ==================== 事件綁定 ====================
+
+      // 啟動按鈕
+      document.getElementById('btnStartCapture').addEventListener('click', initializeCapture);
+
+      // 切換視訊裝置或解析度
+      videoDeviceSelect.addEventListener('change', async () => {
+        if (videoDeviceSelect.value) {
+          await startVideoStream(videoDeviceSelect.value);
+          showToast('已切換視訊輸入來源');
+        }
+      });
+
+      resolutionSelect.addEventListener('change', async () => {
+        if (videoDeviceSelect.value && state.isStreaming) {
+          await startVideoStream(videoDeviceSelect.value);
+          showToast(`已套用解析度設定：${resolutionSelect.options[resolutionSelect.selectedIndex].text}`);
+        }
+      });
+
+      // 重新整理裝置並重啟串流
+      document.getElementById('btnRefreshDevices').addEventListener('click', async () => {
+        await enumerateMediaDevices(true);
+        if (videoDeviceSelect.value) {
+          await startVideoStream(videoDeviceSelect.value);
+          await startAudioRouting(audioDeviceSelect.value);
+          showToast('已重新偵測裝置並刷新低延遲串流');
+        }
+      });
+
+      // 切換音訊輸入裝置
+      audioDeviceSelect.addEventListener('change', async () => {
+        await startAudioRouting(audioDeviceSelect.value);
+        showToast('已切換音訊輸入來源');
+      });
+
+      // 音量滑桿與靜音按鈕
+      volumeSlider.addEventListener('input', (e) => {
+        updateVolume(Number(e.target.value), false);
+      });
+      document.getElementById('btnMuteToggle').addEventListener('click', () => {
+        updateVolume(0, true);
+      });
+
+      // 音訊輸出路由彈窗
+      const audioRoutingModal = document.getElementById('audioRoutingModal');
+      document.getElementById('btnAudioRouting').addEventListener('click', async () => {
+        await enumerateMediaDevices(true);
+        if (typeof HTMLMediaElement.prototype.setSinkId !== 'function') {
+          document.getElementById('sinkSupportNote').textContent = '目前瀏覽器不支援指定網頁音訊輸出裝置，將使用系統預設輸出。';
+        }
+        audioRoutingModal.classList.remove('hidden');
+      });
+      document.getElementById('btnCloseAudioModal').addEventListener('click', () => {
+        audioRoutingModal.classList.add('hidden');
+      });
+      audioOutputSelect.addEventListener('change', async () => {
+        if (state.isStreaming) {
+          await startAudioRouting(audioDeviceSelect.value);
+          showToast('已切換音訊監聽輸出裝置');
+        }
+      });
+      document.getElementById('btnResetAudioSync').addEventListener('click', async () => {
+        if (state.isStreaming) {
+          await startAudioRouting(audioDeviceSelect.value);
+          showToast('已重置音訊引擎並重新同步');
+        }
+        audioRoutingModal.classList.add('hidden');
+      });
+
+      // 畫面操控按鈕
+      document.getElementById('btnScaleMode').addEventListener('click', cycleScaleMode);
+      document.getElementById('btnFlipH').addEventListener('click', () => {
+        state.flipH = !state.flipH;
+        applyTransform();
+      });
+      document.getElementById('btnFlipV').addEventListener('click', () => {
+        state.flipV = !state.flipV;
+        applyTransform();
+      });
+      document.getElementById('btnFreezeFrame').addEventListener('click', toggleFreezeFrame);
+      document.getElementById('btnScreenshot').addEventListener('click', captureScreenshot);
+      document.getElementById('btnPip').addEventListener('click', togglePictureInPicture);
+      document.getElementById('btnFullscreen').addEventListener('click', toggleFullscreen);
+
+      // 頂部工具列按鈕
+      document.getElementById('btnPureMode').addEventListener('click', () => togglePureMode(true));
+      btnExitPureCorner.addEventListener('click', () => togglePureMode(false));
+      document.getElementById('btnPinControls').addEventListener('click', togglePinControls);
+      document.getElementById('btnToggleOsd').addEventListener('click', toggleOsd);
+
+      // Teams 分享設定教學彈窗
+      const teamsHelpModal = document.getElementById('teamsHelpModal');
+      const openTeamsHelp = () => teamsHelpModal.classList.remove('hidden');
+      const closeTeamsHelp = () => teamsHelpModal.classList.add('hidden');
+
+      document.getElementById('btnTeamsHelp').addEventListener('click', openTeamsHelp);
+      document.getElementById('btnOpenTeamsHelpIdle').addEventListener('click', openTeamsHelp);
+      document.getElementById('btnCloseTeamsModal').addEventListener('click', closeTeamsHelp);
+      document.getElementById('btnConfirmTeamsModal').addEventListener('click', closeTeamsHelp);
+
+      // 點擊彈窗背景關閉
+      [audioRoutingModal, teamsHelpModal].forEach(modal => {
+        modal.addEventListener('click', (e) => {
+          if (e.target === modal) modal.classList.add('hidden');
+        });
+      });
+
+      // 滑鼠移動與觸控喚醒控制列
+      window.addEventListener('mousemove', resetIdleTimer, { passive: true });
+      window.addEventListener('touchstart', resetIdleTimer, { passive: true });
+
+      // 監聽全螢幕狀態變化更新圖示
+      document.addEventListener('fullscreenchange', () => {
+        const iconFs = document.getElementById('iconFullscreen');
+        iconFs.setAttribute('data-lucide', document.fullscreenElement ? 'minimize' : 'maximize');
+        lucide.createIcons();
+      });
+
+      // 監聽 USB 熱插拔自動更新裝置清單
+      if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) {
+        navigator.mediaDevices.addEventListener('devicechange', async () => {
+          await enumerateMediaDevices(true);
+          showToast('偵測到 USB 影音裝置變更');
+        });
+      }
+
+      // 全域快速鍵支援（H: 純淨模式, F: 全螢幕, P: 子母畫面, M: 靜音, Space: 凍結畫面/喚醒UI）
+      window.addEventListener('keydown', (e) => {
+        // 若焦點在下拉選單或輸入框則不觸發單鍵快捷鍵
+        if (['SELECT', 'INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+
+        const key = e.key.toLowerCase();
+        if (key === 'h') {
+          e.preventDefault();
+          togglePureMode();
+        } else if (key === 'f') {
+          e.preventDefault();
+          toggleFullscreen();
+        } else if (key === 'p') {
+          e.preventDefault();
+          togglePictureInPicture();
+        } else if (key === 'm') {
+          e.preventDefault();
+          updateVolume(0, true);
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          if (state.isPureMode) {
+            togglePureMode(false);
+          } else {
+            toggleFreezeFrame();
+          }
+        }
+      });
+
+      // 頁面載入時先嘗試列出已授權的裝置
+      enumerateMediaDevices(false);
+    })();
+  </script>
+</body>
+</html>
